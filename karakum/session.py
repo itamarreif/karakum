@@ -69,6 +69,44 @@ def _has_ref(session: Path, ref: str) -> bool:
     ).returncode == 0
 
 
+def _behind(session: Path, remote_head: str) -> int:
+    """How many commits on `remote_head` the clone's HEAD lacks. 0 if it can't tell."""
+    r = subprocess.run(
+        ["git", "-C", str(session), "rev-list", "--count", f"HEAD..{remote_head}"],
+        capture_output=True, text=True,
+    )
+    return int(r.stdout.strip()) if r.returncode == 0 else 0
+
+
+def _warn_if_behind(session: Path, role: str, repo_label: str) -> None:
+    """Fetch a reused clone and say if it is behind the remote's default branch.
+
+    A new clone is cut from the remote, but a reused one is left exactly as it
+    was, so it falls behind whatever merged since it was made. A stale checkout
+    passes every startup check an agent can run from inside it, and a session
+    designed from one once duplicated and contradicted work already on main.
+    This warns rather than refusing: the launch is how you get a shell to rebase
+    in, and reuse never touches the branch.
+    """
+    try:
+        fetched = _fetch(session)
+    except subprocess.TimeoutExpired:
+        fetched = False
+    if not fetched:
+        console.warn(
+            f"could not reach origin for {repo_label} — can't tell whether this reused "
+            f"{role} clone is behind."
+        )
+        return
+    remote_head = _remote_head(session)
+    behind = _behind(session, remote_head) if remote_head else 0
+    if behind:
+        console.warn(
+            f"{repo_label} is {behind} commit{'s' if behind != 1 else ''} behind "
+            f"{remote_head}. Read what is new before designing anything, and rebase onto it."
+        )
+
+
 def _checkout_args(
     branch: str, *, remote_branch: bool, local_branch: bool, remote_head: str | None
 ) -> list[str]:
@@ -164,6 +202,7 @@ def ensure(repo: Path, agent: str, slug: str, role: str, repo_label: str, branch
                 )
             else:
                 console.info(f"reusing {role} session: {repo_label} @ {actual or branch}")
+            _warn_if_behind(session, role, repo_label)
             return session
         console.error(
             f"{session} exists but is not a karakum clone (no .git directory) — "

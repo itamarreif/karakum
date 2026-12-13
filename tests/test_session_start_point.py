@@ -162,3 +162,45 @@ def test_a_fetch_that_times_out_is_not_fatal(tmp_path, monkeypatch):
     clone = _ensure(tmp_path, monkeypatch, host)
 
     assert _git(clone, "rev-parse", "HEAD") == sha          # the host's commit
+
+
+# --- a reused clone is not moved, but says when it is behind -------------------
+
+def test_a_reused_clone_behind_the_remote_says_so_and_is_left_alone(
+        tmp_path, monkeypatch, capsys):
+    """Only a new clone is cut from the remote; a reused one keeps its commit."""
+    host, remote, _ = _host_repo(tmp_path)
+    clone = _ensure(tmp_path, monkeypatch, host)
+    before = _git(clone, "rev-parse", "HEAD")
+    _push_to_remote(tmp_path, remote, "main", "B")
+    _commit(tmp_path / "push-main", "C")
+    _run("git", "-C", str(tmp_path / "push-main"), "push", "-q", "origin", "HEAD:main")
+    capsys.readouterr()
+
+    assert _ensure(tmp_path, monkeypatch, host) == clone
+
+    assert _git(clone, "rev-parse", "HEAD") == before
+    assert "2 commits behind origin/main" in capsys.readouterr().err
+
+
+def test_a_reused_clone_that_is_current_is_quiet(tmp_path, monkeypatch, capsys):
+    host, _, _ = _host_repo(tmp_path)
+    _ensure(tmp_path, monkeypatch, host)
+    capsys.readouterr()
+
+    _ensure(tmp_path, monkeypatch, host)
+
+    assert "behind" not in capsys.readouterr().err
+
+
+def test_a_reused_clone_that_cannot_fetch_says_it_cannot_tell(
+        tmp_path, monkeypatch, capsys):
+    host, _, _ = _host_repo(tmp_path)
+    clone = _ensure(tmp_path, monkeypatch, host)
+    _run("git", "-C", str(clone), "remote", "set-url", "origin",
+         str(tmp_path / "gone.git"))
+    capsys.readouterr()
+
+    _ensure(tmp_path, monkeypatch, host)
+
+    assert "can't tell whether this reused" in capsys.readouterr().err
