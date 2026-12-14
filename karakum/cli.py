@@ -364,24 +364,29 @@ def _do_launch(agent, project, slug):
     os.execvpe(docker_cmd[0], docker_cmd, env)
 
 
-def _project_for_label(label: str) -> "str | None":
-    """Map a session clone label (a repo basename) back to a project manifest name.
+def _projects_for_label(label: str) -> list[str]:
+    """Map a session clone label (a repo basename) back to project manifest names.
 
     `session.ensure` labels a clone by its repository's last path segment; this
     reverses that through the projects manifests so `resume` can hand a name back
     to the launch path. A project may declare several repos, so *any* of them
-    matching identifies the project. Returns None if none does — a stale or
-    renamed manifest, which `resume` reports rather than guessing around.
+    matching identifies the project. Returns every manifest that matches, sorted:
+    none is a stale or renamed manifest, and more than one is a repo declared by
+    two projects — both of which `resume` reports rather than guessing around.
+    Taking the first match instead once resumed a one-repo session as a larger
+    project that sorted ahead of it, and cloned every repo that project declares.
     """
     projects_dir = manifest.config_dir() / "projects"
     if not projects_dir.is_dir():
-        return None
+        return []
+    names = []
     for path in sorted(projects_dir.glob("*.yaml")):
         for entry in manifest.project_repos(manifest.load(path), path.stem):
             repo = (entry["repository"] or "").rstrip("/")
             if repo and repo.split("/")[-1] == label:
-                return path.stem
-    return None
+                names.append(path.stem)
+                break
+    return names
 
 
 def _project_from_memory_branch(session) -> "str | None":
@@ -415,21 +420,31 @@ def _project_from_clone_labels(session) -> str:
     """Fallback: map the session's clone labels back to a project manifest.
 
     Only used when the branch does not carry the answer — chiefly sessions created
-    before it was read back. It searches the manifests for a repo, so it can land
-    on the wrong project if two declare the same one; it raises rather than
-    guessing when it cannot decide at all.
+    before it was read back, or a memory clone switched to another branch by hand.
+    It searches the manifests for a repo, so it raises rather than guessing when a
+    repo is unclaimed or claimed by more than one project.
     """
     proj_labels = sorted(c.label for c in session.clones if c.label != "scratchpad")
     if not proj_labels:
         return "-"
 
-    names = {_project_for_label(label) for label in proj_labels}
-    if None in names:
-        unmapped = sorted(l for l in proj_labels if _project_for_label(l) is None)
+    matches = {label: _projects_for_label(label) for label in proj_labels}
+    unmapped = sorted(l for l, m in matches.items() if not m)
+    if unmapped:
         raise click.ClickException(
             f"can't map clone(s) {', '.join(unmapped)} back to a project manifest; "
             f"reopen explicitly with 'just shell {session.agent} <project> {session.slug}'."
         )
+    shared = sorted(l for l, m in matches.items() if len(m) > 1)
+    if shared:
+        claims = "; ".join(f"{l} by {', '.join(matches[l])}" for l in shared)
+        raise click.ClickException(
+            f"can't tell which project session {session.agent}/{session.slug} belongs to: "
+            f"its memory branch doesn't record one, and more than one project manifest "
+            f"declares the same repo ({claims}). Reopen explicitly with "
+            f"'just shell {session.agent} <project> {session.slug}'."
+        )
+    names = {m[0] for m in matches.values()}
     if len(names) > 1:
         raise click.ClickException(
             f"session {session.agent}/{session.slug} holds clones from more than one project "
