@@ -9,12 +9,12 @@ from karakum import cli, manifest
 
 
 def _fake_git_config(values: dict):
-    """Fake subprocess.run that answers `git config --global <key>` from `values`.
+    """Fake subprocess.run that answers `git config --global ... <key>` from `values`.
 
     A key absent from `values` returns exit code 1 (git's "unset" behavior)."""
     def run(cmd, **kw):
         assert cmd[:3] == ["git", "config", "--global"], cmd
-        key = cmd[3]
+        key = cmd[-1]
         val = values.get(key)
         return SimpleNamespace(
             returncode=0 if val is not None else 1,
@@ -50,6 +50,23 @@ def test_identity_no_email_returns_empty(monkeypatch):
     monkeypatch.setattr(cli.subprocess, "run", _fake_git_config({}))
     assert cli._git_identity_args("alice") == []
 
+
+
+def test_identity_and_signing_found_in_an_included_file(tmp_path, monkeypatch):
+    # tabula's layout: ~/.gitconfig holds only an [include]; the values live in the included file.
+    (tmp_path / ".config" / "git").mkdir(parents=True)
+    (tmp_path / ".gitconfig").write_text("[include]\n\tpath = ~/.config/git/local\n")
+    (tmp_path / ".config" / "git" / "local").write_text(
+        "[user]\n\temail = dev@example.com\n\tsigningkey = ssh-ed25519 AAAA\n"
+        "[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    assert _env(cli._git_identity_args("alice"))["GIT_AUTHOR_EMAIL"] == "dev+alice@example.com"
+    assert _env(cli._git_signing_args())["GIT_CONFIG_VALUE_2"] == "ssh-ed25519 AAAA"
 
 # --- _git_signing_args -----------------------------------------------------
 
