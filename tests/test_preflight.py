@@ -1,12 +1,15 @@
-"""Launch-time guards: check_github_token and check_ssh_agent.
+"""Launch-time guards: check_github_token, check_ssh_agent and check_git_identity.
 
-Both are best-effort — they must never raise or block a session, only print a
-warning on a definitive verdict. Offline is never a verdict.
+The first two are best-effort — they must never raise or block a session, only
+print a warning on a definitive verdict. Offline is never a verdict.
+check_git_identity refuses, since a container without a commit identity can't commit.
 """
 import json
 import subprocess
 import urllib.error
 from types import SimpleNamespace
+
+import pytest
 
 from karakum import preflight
 
@@ -167,3 +170,29 @@ def test_never_raises_and_never_exits(monkeypatch):
     for probe in (_ok("Permission denied"), _denied(), _ok("successfully authenticated")):
         _ssh_env(monkeypatch, probe=probe)
         preflight.check_ssh_agent()          # no SystemExit, no exception
+
+
+# --- check_git_identity ----------------------------------------------------
+
+def _git_email(monkeypatch, email):
+    """Answer `git config --global user.email` with `email`, or as unset when None."""
+    def run(cmd, **kw):
+        assert cmd == ["git", "config", "--global", "user.email"], cmd
+        return SimpleNamespace(returncode=0 if email is not None else 1,
+                               stdout=(email + "\n") if email is not None else "", stderr="")
+    monkeypatch.setattr(preflight.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("email", [None, "", "  "])
+def test_no_git_email_refuses_the_launch(monkeypatch, capsys, email):
+    _git_email(monkeypatch, email)
+    with pytest.raises(SystemExit) as e:
+        preflight.check_git_identity()
+    assert e.value.code == 2
+    assert "user.email" in capsys.readouterr().err
+
+
+def test_a_git_email_lets_the_launch_go_on(monkeypatch, capsys):
+    _git_email(monkeypatch, "dev@example.com")
+    preflight.check_git_identity()
+    assert capsys.readouterr().err == ""

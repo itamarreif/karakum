@@ -14,6 +14,27 @@ def check_tools() -> None:
         raise SystemExit(2)
 
 
+def check_git_identity() -> None:
+    """Refuse to launch unless the host has a global `user.email`.
+
+    The container's commit identity is derived from it (`cli._git_identity_args`),
+    and without one the container starts with no identity at all: nothing fails
+    until the first in-container `git commit`, mid-session. The name doesn't
+    matter, since the agent's name is used for it.
+    """
+    result = subprocess.run(
+        ["git", "config", "--global", "user.email"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        console.error(
+            "no global git user.email on the host, so the container would have no commit "
+            "identity. Set one with `git config --global user.email <you@example.com>` "
+            "and relaunch."
+        )
+        raise SystemExit(2)
+
+
 def check_gh() -> None:
     if not shutil.which("gh"):
         console.error("'gh' not on PATH (install GitHub CLI: brew install gh)")

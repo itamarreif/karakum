@@ -199,6 +199,7 @@ def _do_launch(agent, project, slug):
     """
     cmd = "bash"
     preflight.check_tools()
+    preflight.check_git_identity()
 
     no_session = slug in ("-", "")
     has_project = project not in ("-", "")
