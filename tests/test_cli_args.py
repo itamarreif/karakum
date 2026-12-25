@@ -55,19 +55,8 @@ def test_identity_no_email_returns_empty(monkeypatch):
 
 # --- real git: included files and a broken config ----------------------------
 
-def _git_home(tmp_path, monkeypatch, included: str):
-    """A HOME whose ~/.gitconfig holds only an [include] of ~/.config/git/local."""
-    (tmp_path / ".config" / "git").mkdir(parents=True)
-    (tmp_path / ".gitconfig").write_text("[include]\n\tpath = ~/.config/git/local\n")
-    (tmp_path / ".config" / "git" / "local").write_text(included)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-
-
-def test_identity_and_signing_found_in_an_included_file(tmp_path, monkeypatch):
-    _git_home(tmp_path, monkeypatch,
+def test_identity_and_signing_found_in_an_included_file(git_home):
+    git_home(
               "[user]\n\temail = dev@example.com\n\tsigningkey = ssh-ed25519 AAAA\n"
               "[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n")
 
@@ -75,10 +64,10 @@ def test_identity_and_signing_found_in_an_included_file(tmp_path, monkeypatch):
     assert _env(cli._git_signing_args())["GIT_CONFIG_VALUE_2"] == "ssh-ed25519 AAAA"
 
 
-def test_a_broken_included_file_warns_with_gits_own_error(tmp_path, monkeypatch, capsys):
+def test_a_broken_included_file_warns_with_gits_own_error(git_home, capsys):
     """git exits 128 here, not 1 — reading that as "unset" would drop the identity
     and signing without a word."""
-    _git_home(tmp_path, monkeypatch, "this is not a config line\n")
+    git_home("this is not a config line\n")
 
     assert cli._git_identity_args("alice") == []
     assert cli._git_signing_args() == []

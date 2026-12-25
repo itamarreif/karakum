@@ -58,8 +58,8 @@ What git itself resolves — `[include]` files, and which exit code a malformed
 file gives — is exactly what a fake `git config` would have to assume. For those
 cases, run the real `git config` with `HOME` set to `tmp_path` and only the files
 the case needs written there, with `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL`
-and `XDG_CONFIG_HOME` unset, so the host's own config can't leak in (`_git_home`
-in `test_cli_args.py`). It needs no repo and no network.
+and `XDG_CONFIG_HOME` unset, so the host's own config can't leak in (the `git_home`
+fixture in `tests/conftest.py`). It needs no repo and no network.
 
 ## 4. Test command wiring with Click's `CliRunner`
 

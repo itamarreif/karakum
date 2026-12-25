@@ -15,7 +15,10 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from karakum import cli
+from karakum import cli, preflight
+
+# `_wire` stubs this on the module; the identity tests put the real one back.
+_check_git_identity = preflight.check_git_identity
 
 
 class _Exec(Exception):
@@ -75,11 +78,51 @@ def _wire(monkeypatch, tmp_path, mem_repo, proj_repo):
     monkeypatch.setattr(cli.manifest, "load", load)
     monkeypatch.setattr(cli.manifest, "karakum_root", lambda: tmp_path)
     monkeypatch.setattr(cli.preflight, "check_tools", lambda: None)
-    monkeypatch.setattr(cli.preflight, "check_git_identity", lambda: None)
+    monkeypatch.setattr(cli.preflight, "check_git_identity", lambda email: None)
     monkeypatch.setattr(cli.preflight, "check_repo", lambda *a, **k: None)
     monkeypatch.setattr(cli.ksecrets, "load", lambda: ({}, []))
     monkeypatch.setattr(cli.os, "chdir", lambda p: None)
     monkeypatch.setattr(cli.os, "execvpe", lambda *a, **k: (_ for _ in ()).throw(_Exec()))
+
+
+def _launch_checking_identity(monkeypatch, tmp_path, git_home, included):
+    """Launch with the real identity check, so the host's git config decides.
+
+    The temporary HOME is set after the repos are made: a broken one would break
+    their `git init` too. Returns the result and the captured docker argv/env.
+    """
+    mem, proj = tmp_path / "src_mem", tmp_path / "src_proj"
+    _mkrepo(mem)
+    _mkrepo(proj)
+    _wire(monkeypatch, tmp_path, mem, proj)
+    monkeypatch.setattr(cli.preflight, "check_git_identity", _check_git_identity)
+    captured = _capture_exec(monkeypatch)
+    git_home(included)
+    res = CliRunner().invoke(cli.main, ["launch", "alice", "webapp", "fix-login"])
+    return res, captured
+
+
+def test_launch_without_a_host_email_refuses_before_any_clone(monkeypatch, tmp_path, git_home):
+    res, _ = _launch_checking_identity(monkeypatch, tmp_path, git_home, None)
+    assert res.exit_code == 2, res.output
+    assert "no global git user.email" in res.stderr
+    assert not (tmp_path / "data" / "sessions").exists()
+
+
+def test_launch_with_a_broken_git_config_refuses_with_gits_error(monkeypatch, tmp_path, git_home):
+    res, _ = _launch_checking_identity(monkeypatch, tmp_path, git_home,
+                                       "this is not a config line\n")
+    assert res.exit_code == 2, res.output
+    assert "bad config line 1" in res.stderr
+    assert "Set one with" not in res.stderr
+    assert not (tmp_path / "data" / "sessions").exists()
+
+
+def test_launch_takes_an_email_from_an_included_file(monkeypatch, tmp_path, git_home):
+    res, captured = _launch_checking_identity(monkeypatch, tmp_path, git_home,
+                                              "[user]\n\temail = dev@example.com\n")
+    assert isinstance(res.exception, _Exec), res.output
+    assert "GIT_AUTHOR_EMAIL=dev+alice@example.com" in captured["argv"]
 
 
 def _clones(tmp_path, agent, slug):
@@ -257,7 +300,7 @@ def _wire_project(monkeypatch, tmp_path, mem_repo, repos: list):
     monkeypatch.setattr(cli.manifest, "load", load)
     monkeypatch.setattr(cli.manifest, "karakum_root", lambda: tmp_path)
     monkeypatch.setattr(cli.preflight, "check_tools", lambda: None)
-    monkeypatch.setattr(cli.preflight, "check_git_identity", lambda: None)
+    monkeypatch.setattr(cli.preflight, "check_git_identity", lambda email: None)
     monkeypatch.setattr(cli.preflight, "check_repo", lambda *a, **k: None)
     monkeypatch.setattr(cli.ksecrets, "load", lambda: ({}, []))
     monkeypatch.setattr(cli.os, "chdir", lambda p: None)
