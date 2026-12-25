@@ -9,12 +9,13 @@ from karakum import cli, manifest
 
 
 def _fake_git_config(values: dict):
-    """Fake subprocess.run that answers `git config --global <key>` from `values`.
+    """Fake subprocess.run that answers `git config --global ... <key>` from `values`.
 
     A key absent from `values` returns exit code 1 (git's "unset" behavior)."""
     def run(cmd, **kw):
         assert cmd[:3] == ["git", "config", "--global"], cmd
-        key = cmd[3]
+        assert "--includes" in cmd, cmd
+        key = cmd[-1]
         val = values.get(key)
         return SimpleNamespace(
             returncode=0 if val is not None else 1,
@@ -49,6 +50,41 @@ def test_identity_email_without_at_falls_back(monkeypatch):
 def test_identity_no_email_returns_empty(monkeypatch):
     monkeypatch.setattr(cli.subprocess, "run", _fake_git_config({}))
     assert cli._git_identity_args("alice") == []
+
+
+
+# --- real git: included files and a broken config ----------------------------
+
+def _git_home(tmp_path, monkeypatch, included: str):
+    """A HOME whose ~/.gitconfig holds only an [include] of ~/.config/git/local."""
+    (tmp_path / ".config" / "git").mkdir(parents=True)
+    (tmp_path / ".gitconfig").write_text("[include]\n\tpath = ~/.config/git/local\n")
+    (tmp_path / ".config" / "git" / "local").write_text(included)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
+def test_identity_and_signing_found_in_an_included_file(tmp_path, monkeypatch):
+    _git_home(tmp_path, monkeypatch,
+              "[user]\n\temail = dev@example.com\n\tsigningkey = ssh-ed25519 AAAA\n"
+              "[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n")
+
+    assert _env(cli._git_identity_args("alice"))["GIT_AUTHOR_EMAIL"] == "dev+alice@example.com"
+    assert _env(cli._git_signing_args())["GIT_CONFIG_VALUE_2"] == "ssh-ed25519 AAAA"
+
+
+def test_a_broken_included_file_warns_with_gits_own_error(tmp_path, monkeypatch, capsys):
+    """git exits 128 here, not 1 — reading that as "unset" would drop the identity
+    and signing without a word."""
+    _git_home(tmp_path, monkeypatch, "this is not a config line\n")
+
+    assert cli._git_identity_args("alice") == []
+    assert cli._git_signing_args() == []
+    err = capsys.readouterr().err
+    assert "no commit identity" in err and "won't be signed" in err
+    assert "bad config line 1" in err
 
 
 # --- _git_signing_args -----------------------------------------------------
