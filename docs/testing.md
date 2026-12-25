@@ -35,8 +35,8 @@ If something is hard to test, that's usually a signal to split it.
 Docker/git/gh calls are mocked by replacing `subprocess.run` on the *module under
 test* (`cli.subprocess`, `cleanup.subprocess`), not globally. Return a
 `SimpleNamespace(returncode=, stdout=, stderr=)`. The canonical fake is
-`_fake_git_config` in `test_cli_args.py` (answers `git config --global <key>`
-from a dict; absent key → returncode 1). Assert on the **argv** that was built
+`_fake_git_config` in `test_cli_args.py` (answers `git config --global
+--includes <key>` from a dict; absent key → returncode 1). Assert on the **argv** that was built
 and on branching by return code — that's where the regressions we've actually hit
 live (the `+agent` email subaddress order, SSH-signing gating, `docker ps`
 without `-q`).
@@ -51,6 +51,15 @@ against a local path: offline, instant, and with no mock in the way. With that i
 place a test can stage the exact situation the code exists for, by advancing the
 bare repo while leaving the host checkout behind (`_push_to_remote` in
 `test_session_start_point.py`).
+
+## 3b. Read real git config from a temporary `HOME`
+
+What git itself resolves — `[include]` files, and which exit code a malformed
+file gives — is exactly what a fake `git config` would have to assume. For those
+cases, run the real `git config` with `HOME` set to `tmp_path` and only the files
+the case needs written there, with `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL`
+and `XDG_CONFIG_HOME` unset, so the host's own config can't leak in (`_git_home`
+in `test_cli_args.py`). It needs no repo and no network.
 
 ## 4. Test command wiring with Click's `CliRunner`
 

@@ -28,19 +28,33 @@ CONTAINER_HOME = "/home/agent"
 AGENT_IMAGE = "karakum-agent:latest"
 
 
+class HostGitConfigError(Exception):
+    """`git config` failed on the host for a reason other than an unset key.
+
+    The message is git's own stderr, e.g. `fatal: bad config line 1 in file …`.
+    """
+
+
 def _host_git_config(key: str) -> str:
     """Return `key` from the host's global git config, or "" when it is unset.
 
     `--includes` follows `[include]` files, which `git config --global` skips by
-    default. Without it, an identity or signing key kept in an included file
-    (tabula keeps both in `~/.config/git/local`) reads as unset, and the
-    container gets no identity and no signing.
+    default. Without it, an identity or signing key kept in an included file reads
+    as unset, and the container gets no identity and no signing.
+
+    Only exit 1 means unset. Any other failure — a malformed config file, most
+    often — raises `HostGitConfigError`, so a broken config isn't silently read as
+    an empty one.
     """
     r = subprocess.run(
         ["git", "config", "--global", "--includes", key],
         capture_output=True, text=True,
     )
-    return r.stdout.strip() if r.returncode == 0 else ""
+    if r.returncode == 0:
+        return r.stdout.strip()
+    if r.returncode == 1:
+        return ""
+    raise HostGitConfigError(r.stderr.strip() or f"git config exited {r.returncode}")
 
 
 def _git_identity_args(agent: str) -> list[str]:
@@ -56,7 +70,13 @@ def _git_identity_args(agent: str) -> list[str]:
     link/verify a commit on GitHub, add it as a verified email there; the provider
     delivers it to the base inbox. See docs/ssh.md.
     """
-    if not (email := _host_git_config("user.email")):
+    try:
+        email = _host_git_config("user.email")
+    except HostGitConfigError as e:
+        console.warn(f"can't read user.email from the host's git config, so the container "
+                     f"gets no commit identity: {e}")
+        return []
+    if not email:
         return []
     if "@" in email:
         local, domain = email.split("@", 1)
@@ -90,11 +110,16 @@ def _git_signing_args() -> list[str]:
     `gpg.ssh.allowedSignersFile` — it's only needed to *verify* signatures locally,
     not to create them, and GitHub verifies server-side.
     """
-    if _host_git_config("commit.gpgsign").lower() != "true":
-        return []
-    if _host_git_config("gpg.format") != "ssh":
-        return []
-    if not (signingkey := _host_git_config("user.signingkey")):
+    try:
+        if _host_git_config("commit.gpgsign").lower() != "true":
+            return []
+        if _host_git_config("gpg.format") != "ssh":
+            return []
+        if not (signingkey := _host_git_config("user.signingkey")):
+            return []
+    except HostGitConfigError as e:
+        console.warn(f"can't read the host's git signing config, so the container's "
+                     f"commits won't be signed: {e}")
         return []
 
     pairs = (
