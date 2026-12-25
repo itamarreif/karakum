@@ -199,6 +199,13 @@ def _do_launch(agent, project, slug):
     """
     cmd = "bash"
     preflight.check_tools()
+    try:
+        email = _host_git_config("user.email")
+    except HostGitConfigError as e:
+        # Not "unset": the "set one" advice would not fix a config git can't parse.
+        console.error(f"can't read user.email from the host's git config: {e}")
+        raise SystemExit(2)
+    preflight.check_git_identity(email)
 
     no_session = slug in ("-", "")
     has_project = project not in ("-", "")

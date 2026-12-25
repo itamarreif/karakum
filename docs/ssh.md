@@ -7,7 +7,9 @@ time over TLS from `api.github.com/meta` (not scanned off port 22, which trusts
 whatever answers and writes nothing on failure). Commit identity
 is set separately to the agent (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`), so commits are
 *attributed* to the agent; the same forwarded agent also **SSH-signs** those commits
-when your host is set up for SSH signing (see [Commit signing](#commit-signing)).
+when your host is set up for SSH signing (see [Commit signing](#commit-signing)). Launch and
+resume refuse to start without a global `user.email` on the host, since the agent's
+address is derived from it.
 
 The container uses whatever keys your **host default agent** holds — exactly what
 `ssh-add -l` returns on the host.

@@ -50,9 +50,11 @@ karakum/
                   under config_dir(), loads them, dotted-key getter, ~ path
                   expansion. Pure host-side, no side effects. See
                   docs/configuration.md for the full config model.
-  preflight.py    Fail-fast guards: check_tools() (docker on PATH),
-                  check_repo() (path is a git repo whose origin matches
-                  the manifest). Raises SystemExit(2) on failure.
+  preflight.py    Fail-fast guards: check_tools() (docker and git on PATH),
+                  check_git_identity(email) (the host has a global
+                  user.email, as cli read it), check_repo() (path is a git
+                  repo whose origin matches the manifest). Raises
+                  SystemExit(2) on failure.
   session.py      Per-session isolated clone. ensure() clones the source
                   repo into <sessions_root>/<agent>/<slug>/<label> (label =
                   "scratchpad" for the memory repo, else the project name),
@@ -190,7 +192,10 @@ Driven by `just shell`. Args: `agent project slug`.
 cli.launch(agent, project, slug)   →   _do_launch(agent, project, slug)
 │
 ├─1 preflight.check_tools()
-│      └─ shutil.which("docker")            # else SystemExit(2)
+│      └─ shutil.which("docker"), shutil.which("git")   # else SystemExit(2)
+│   preflight.check_git_identity(_host_git_config("user.email"))
+│      └─ blank → SystemExit(2); a config git can't read → SystemExit(2)
+│         with git's stderr (HostGitConfigError, caught in _do_launch)
 │
 ├─2 MEMORY (always)
 │   ├─ manifest.load(manifest.agent_path(agent))
@@ -319,9 +324,10 @@ cli ─┬─► preflight ──► (subprocess: git; shutil: docker/gh)
   (`<config_dir>/secrets.yaml`), not an axis. `cli.launch` is where agent +
   project combine.
 
-- **Fail-loud preflight before side effects.** `check_tools` and `check_repo`
-  run *before* any clone or secret resolution, so a bad manifest or missing
-  remote aborts cleanly (`SystemExit(2)`) rather than half-creating a session.
+- **Fail-loud preflight before side effects.** `check_tools`,
+  `check_git_identity` and `check_repo` run *before* any clone or secret
+  resolution, so a bad manifest, a missing remote or a host with no git email
+  aborts cleanly (`SystemExit(2)`) rather than half-creating a session.
 
 - **No-slug escape hatch.** `slug` = `-` or omitted skips `session.ensure`:
   `memory_session = memory_path`, mounting the *live* repo RW with a warning —

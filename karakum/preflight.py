@@ -9,8 +9,28 @@ from karakum import console
 
 
 def check_tools() -> None:
-    if not shutil.which("docker"):
-        console.error("'docker' not on PATH (install Docker Desktop or OrbStack)")
+    for tool, hint in (("docker", "install Docker Desktop or OrbStack"), ("git", "install git")):
+        if not shutil.which(tool):
+            console.error(f"'{tool}' not on PATH ({hint})")
+            raise SystemExit(2)
+
+
+def check_git_identity(email: str) -> None:
+    """Refuse to launch unless the host has a global `user.email`.
+
+    `email` is the value cli resolved through `_host_git_config`, the same read the
+    container's commit identity is derived from — so an email kept in an included
+    file passes here exactly when it reaches the container. Without one the
+    container starts with no identity at all: nothing fails until the first
+    in-container `git commit`, mid-session. The name doesn't matter, since the
+    agent's name is used for it.
+    """
+    if not email:
+        console.error(
+            "no global git user.email on the host, so the container would have no commit "
+            "identity. Set one with `git config --global user.email <you@example.com>` "
+            "and relaunch."
+        )
         raise SystemExit(2)
 
 
