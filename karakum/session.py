@@ -69,13 +69,41 @@ def _has_ref(session: Path, ref: str) -> bool:
     ).returncode == 0
 
 
-def _behind(session: Path, remote_head: str) -> int:
-    """How many commits on `remote_head` the clone's HEAD lacks. 0 if it can't tell."""
+def _behind(session: Path, remote_head: str) -> int | None:
+    """How many commits on `remote_head` the clone's HEAD lacks, or None if git can't say."""
     r = subprocess.run(
         ["git", "-C", str(session), "rev-list", "--count", f"HEAD..{remote_head}"],
         capture_output=True, text=True,
     )
-    return int(r.stdout.strip()) if r.returncode == 0 else 0
+    return int(r.stdout.strip()) if r.returncode == 0 else None
+
+
+def _repoint_half_made_origin(session: Path, repo: Path, role: str, repo_label: str) -> None:
+    """Point a reused clone's `origin` back at GitHub if it still names the host.
+
+    A clone is made from `file://<host checkout>` and repointed at the host's own
+    origin right after. A launch interrupted between the two leaves a clone that
+    reuse would otherwise treat as finished, whose fetches and pushes go to the
+    host checkout instead of GitHub.
+    """
+    r = subprocess.run(
+        ["git", "-C", str(session), "remote", "get-url", "origin"],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0 or not r.stdout.strip().startswith("file://"):
+        return
+    origin_url = subprocess.run(
+        ["git", "-C", str(repo), "remote", "get-url", "origin"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(session), "remote", "set-url", "origin", origin_url],
+        check=True,
+    )
+    console.warn(
+        f"the reused {role} clone of {repo_label} still had the host checkout as its "
+        f"origin, left by an interrupted launch; repointed it at {origin_url}."
+    )
 
 
 def _warn_if_behind(session: Path, role: str, repo_label: str) -> None:
@@ -86,7 +114,8 @@ def _warn_if_behind(session: Path, role: str, repo_label: str) -> None:
     passes every startup check an agent can run from inside it, and a session
     designed from one once duplicated and contradicted work already on main.
     This warns rather than refusing: the launch is how you get a shell to rebase
-    in, and reuse never touches the branch.
+    in, and reuse never touches the branch. When it can't tell, it says so, since
+    silence reads as "up to date".
     """
     try:
         fetched = _fetch(session)
@@ -99,11 +128,16 @@ def _warn_if_behind(session: Path, role: str, repo_label: str) -> None:
         )
         return
     remote_head = _remote_head(session)
-    behind = _behind(session, remote_head) if remote_head else 0
-    if behind:
+    behind = _behind(session, remote_head) if remote_head else None
+    if behind is None:
         console.warn(
-            f"{repo_label} is {behind} commit{'s' if behind != 1 else ''} behind "
-            f"{remote_head}. Read what is new before designing anything, and rebase onto it."
+            f"can't tell whether this reused {role} clone of {repo_label} is behind: "
+            + ("origin has no default branch to compare against."
+               if not remote_head else f"git could not compare HEAD with {remote_head}.")
+        )
+    elif behind:
+        console.warn(
+            f"{repo_label} is {behind} commit{'s' if behind != 1 else ''} behind {remote_head}."
         )
 
 
@@ -202,6 +236,7 @@ def ensure(repo: Path, agent: str, slug: str, role: str, repo_label: str, branch
                 )
             else:
                 console.info(f"reusing {role} session: {repo_label} @ {actual or branch}")
+            _repoint_half_made_origin(session, repo, role, repo_label)
             _warn_if_behind(session, role, repo_label)
             return session
         console.error(

@@ -59,8 +59,9 @@ karakum/
                   repoints origin at GitHub, checks out the caller-supplied
                   branch (<agent>/<slug> for a project, <project>/<slug> for
                   memory). Reuses an existing clone, but only if its .git is a
-                  real directory (else fails loud), and warns if it is behind
-                  the remote's default branch. no_session_warning() for
+                  real directory (else fails loud), repoints an origin an
+                  interrupted launch left on the host, and warns if it is
+                  behind the remote's default branch. no_session_warning() for
                   the no-slug escape hatch.
   config.py       Optional host settings from <config_dir>/config.yaml (a
                   missing file or key falls back to defaults). sessions_root()
@@ -211,7 +212,9 @@ cli.launch(agent, project, slug)   →   _do_launch(agent, project, slug)
 │        │     │            (default root <data_dir>/sessions; config.yaml `sessions_root` override)
 │        │     ├─ if it exists: reuse it — but only if <session>/.git is a real
 │        │     │            directory (a karakum clone), else SystemExit(2);
-│        │     │            fetch it and warn if HEAD is behind origin/HEAD
+│        │     │            repoint origin if an interrupted launch left it at
+│        │     │            file://<repo>; fetch it and warn if HEAD is behind
+│        │     │            origin/HEAD, or that it can't tell
 │        │     ├─ git -C <repo> remote get-url origin          (capture GitHub URL)
 │        │     ├─ git clone --no-local file://<repo> <session>  (independent .git)
 │        │     ├─ git -C <session> remote set-url origin <url>

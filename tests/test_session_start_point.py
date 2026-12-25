@@ -46,15 +46,17 @@ def _host_repo(tmp_path, name="src"):
     return host, remote, sha
 
 
-def _push_to_remote(tmp_path, remote, ref, text):
-    """Advance the remote without touching the host checkout.
+def _push_to_remote(tmp_path, remote, ref, *texts):
+    """Advance the remote by one commit per text, without touching the host checkout.
 
     A commit made in the host would also leave a *local* branch behind, which is
     a different case (the clone carries it over) — this keeps them separable.
+    Returns the new tip.
     """
     work = tmp_path / f"push-{ref.replace('/', '-')}"
     _run("git", "clone", "-q", str(remote), str(work))
-    sha = _commit(work, text)
+    for text in texts:
+        sha = _commit(work, text)
     _run("git", "-C", str(work), "push", "-q", "origin", f"HEAD:refs/heads/{ref}")
     return sha
 
@@ -172,9 +174,7 @@ def test_a_reused_clone_behind_the_remote_says_so_and_is_left_alone(
     host, remote, _ = _host_repo(tmp_path)
     clone = _ensure(tmp_path, monkeypatch, host)
     before = _git(clone, "rev-parse", "HEAD")
-    _push_to_remote(tmp_path, remote, "main", "B")
-    _commit(tmp_path / "push-main", "C")
-    _run("git", "-C", str(tmp_path / "push-main"), "push", "-q", "origin", "HEAD:main")
+    _push_to_remote(tmp_path, remote, "main", "B", "C")
     capsys.readouterr()
 
     assert _ensure(tmp_path, monkeypatch, host) == clone
@@ -204,3 +204,50 @@ def test_a_reused_clone_that_cannot_fetch_says_it_cannot_tell(
     _ensure(tmp_path, monkeypatch, host)
 
     assert "can't tell whether this reused" in capsys.readouterr().err
+
+
+def test_a_reused_clone_whose_fetch_times_out_says_it_cannot_tell(
+        tmp_path, monkeypatch, capsys):
+    host, _, _ = _host_repo(tmp_path)
+    _ensure(tmp_path, monkeypatch, host)
+    monkeypatch.setattr(session, "FETCH_TIMEOUT", 0.0)
+    capsys.readouterr()
+
+    _ensure(tmp_path, monkeypatch, host)
+
+    assert "can't tell whether this reused" in capsys.readouterr().err
+
+
+def test_a_reused_clone_with_no_remote_default_branch_says_it_cannot_tell(
+        tmp_path, monkeypatch, capsys):
+    """Silence would read as "up to date", the same as a current clone."""
+    host, remote, _ = _host_repo(tmp_path)
+    clone = _ensure(tmp_path, monkeypatch, host)
+    _run("git", "-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/nope")
+    _run("git", "-C", str(clone), "remote", "set-head", "origin", "-d")
+    capsys.readouterr()
+
+    _ensure(tmp_path, monkeypatch, host)
+
+    err = capsys.readouterr().err
+    assert "can't tell whether this reused" in err
+    assert "no default branch" in err
+
+
+def test_a_half_made_clone_is_repointed_before_it_is_checked(
+        tmp_path, monkeypatch, capsys):
+    """A launch interrupted between the clone and the repoint leaves origin on the
+    host checkout. Fetching from there would compare against the host, which is
+    behind, and say nothing."""
+    host, remote, _ = _host_repo(tmp_path)
+    clone = _ensure(tmp_path, monkeypatch, host)
+    _run("git", "-C", str(clone), "remote", "set-url", "origin", f"file://{host}")
+    _push_to_remote(tmp_path, remote, "main", "B")
+    capsys.readouterr()
+
+    _ensure(tmp_path, monkeypatch, host)
+
+    assert _git(clone, "remote", "get-url", "origin") == str(remote)
+    err = capsys.readouterr().err
+    assert "repointed it at" in err
+    assert "1 commit behind origin/main" in err
