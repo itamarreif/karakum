@@ -393,24 +393,25 @@ def _do_launch(agent, project, slug):
     os.execvpe(docker_cmd[0], docker_cmd, env)
 
 
-def _project_for_label(label: str) -> "str | None":
-    """Map a session clone label (a repo basename) back to a project manifest name.
+def _project_repo_labels() -> dict[str, frozenset[str]]:
+    """Each project manifest's name, mapped to the clone labels its repos get.
 
     `session.ensure` labels a clone by its repository's last path segment; this
-    reverses that through the projects manifests so `resume` can hand a name back
-    to the launch path. A project may declare several repos, so *any* of them
-    matching identifies the project. Returns None if none does — a stale or
-    renamed manifest, which `resume` reports rather than guessing around.
+    applies the same rule to every manifest, so `resume` can match a session's
+    clones back to the project that would have made them. An empty or missing
+    projects dir is an empty map.
     """
     projects_dir = manifest.config_dir() / "projects"
     if not projects_dir.is_dir():
-        return None
+        return {}
+    labels = {}
     for path in sorted(projects_dir.glob("*.yaml")):
-        for entry in manifest.project_repos(manifest.load(path), path.stem):
-            repo = (entry["repository"] or "").rstrip("/")
-            if repo and repo.split("/")[-1] == label:
-                return path.stem
-    return None
+        repos = (
+            (entry["repository"] or "").rstrip("/")
+            for entry in manifest.project_repos(manifest.load(path), path.stem)
+        )
+        labels[path.stem] = frozenset(r.split("/")[-1] for r in repos if r)
+    return labels
 
 
 def _project_from_memory_branch(session) -> "str | None":
@@ -441,32 +442,41 @@ def _project_from_memory_branch(session) -> "str | None":
 
 
 def _project_from_clone_labels(session) -> str:
-    """Fallback: map the session's clone labels back to a project manifest.
+    """Fallback: find the project manifest whose repos are exactly the session's clones.
 
     Only used when the branch does not carry the answer — chiefly sessions created
-    before it was read back. It searches the manifests for a repo, so it can land
-    on the wrong project if two declare the same one; it raises rather than
-    guessing when it cannot decide at all.
+    before it was read back, or a memory clone switched to another branch by hand.
+    A launch clones every repo its project declares, so the project that made a
+    session declares exactly the repos it holds. Matching on one repo at a time
+    instead once resumed a one-repo session as a larger project that also declared
+    that repo, and cloned every other repo it declares. Raises, naming the
+    candidates, unless exactly one manifest matches.
     """
-    proj_labels = sorted(c.label for c in session.clones if c.label != "scratchpad")
+    proj_labels = frozenset(c.label for c in session.clones if c.label != "scratchpad")
     if not proj_labels:
         return "-"
 
-    names = {_project_for_label(label) for label in proj_labels}
-    if None in names:
-        unmapped = sorted(l for l in proj_labels if _project_for_label(l) is None)
-        raise click.ClickException(
-            f"can't map clone(s) {', '.join(unmapped)} back to a project manifest; "
-            f"reopen explicitly with 'just shell {session.agent} <project> {session.slug}'."
-        )
-    if len(names) > 1:
-        raise click.ClickException(
-            f"session {session.agent}/{session.slug} holds clones from more than one project "
-            f"({', '.join(sorted(names))}) — karakum mounts one project per session, so this "
-            "session predates that or was assembled by hand. Reopen explicitly with "
-            f"'just shell {session.agent} <project> {session.slug}'."
-        )
-    return names.pop()
+    projects = _project_repo_labels()
+    exact = sorted(name for name, labels in projects.items() if labels == proj_labels)
+    if len(exact) == 1:
+        return exact[0]
+
+    held = ", ".join(sorted(proj_labels))
+    if exact:
+        why = f"{', '.join(exact)} each declare exactly its repos ({held})"
+    else:
+        why = f"no project manifest declares exactly its repos ({held})"
+        partial = [
+            f"{name} ({', '.join(sorted(labels))})"
+            for name, labels in sorted(projects.items()) if labels & proj_labels
+        ]
+        if partial:
+            why += f"; some of them are declared by {'; '.join(partial)}"
+    raise click.ClickException(
+        f"can't tell which project session {session.agent}/{session.slug} belongs to: "
+        f"its memory branch doesn't record one, and {why}. Reopen explicitly with "
+        f"'just shell {session.agent} <project> {session.slug}'."
+    )
 
 
 @main.command("resume")
